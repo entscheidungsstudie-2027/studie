@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Studie zu Dating-Entscheidungen</title>
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --blau:#c2185b; --orange:#e75480; --grau:#fce4ec; --text:#222; }
+  * { box-sizing:border-box; }
+  body { font-family: -apple-system, "Segoe UI", Calibri, Arial, sans-serif; color:var(--text); background:#fff; margin:0; }
+  .wrap { max-width:860px; margin:40px auto; background:#fff; padding:32px 40px; border-radius:10px; box-shadow:0 2px 12px rgba(0,0,0,.08); }
+  h1, h2, th { font-weight:normal; }
+  h1 { font-size:26px; margin:0 0 12px; color:var(--blau); }
+  h2 { font-size:22px; margin:0 0 10px; color:var(--blau); }
+  p, li { font-size:16px; line-height:1.5; }
+  button { font-size:16px; padding:10px 22px; border:none; border-radius:6px; background:var(--blau); color:#fff; cursor:pointer; }
+  button:disabled { background:#e8b8ca; cursor:not-allowed; }
+  button.sekundaer { background:#b0889a; }
+  .klein { font-size:13px; color:#666; }
+  .vl { background:#fff0f5; border:1px solid #f4c2d4; padding:12px 16px; border-radius:6px; margin:14px 0; }
+  label { font-size:15px; }
+  input[type=number], input[type=text] { font-size:16px; padding:6px 8px; width:90px; }
+  input[type=text].lang { width:220px; }
+  textarea { width:100%; font-size:15px; padding:8px; min-height:70px; }
+  /* Punkteverteilung */
+  table.punkte { border-collapse:collapse; margin:12px 0; }
+  table.punkte td { padding:6px 14px; font-size:16px; border-bottom:1px solid #eee; }
+  table.punkte input[type=range] { width:320px; accent-color:var(--blau); }
+  table.punkte td.wert { width:50px; text-align:right; }
+  .rest { font-size:18px; margin:10px 0; }
+  .rest.ok { color:#2e7d32; } .rest.nein { color:var(--orange); }
+  /* Anleitung */
+  .anleitung { max-width:680px; margin-bottom:28px; }
+  .anleitung h3 { font-size:17px; font-weight:normal; color:var(--blau); margin:26px 0 6px; }
+  .anleitung p { margin:0 0 10px; line-height:1.6; }
+  .anleitung ul { margin:0; padding-left:22px; }
+  .anleitung li { margin-bottom:5px; line-height:1.6; }
+  .anleitung .skala { color:var(--blau); }
+  /* Mouselab */
+  .uhr { height:16px; border:1px solid #444; border-radius:4px; margin:8px 0 18px; position:relative; overflow:hidden; }
+  .uhr div { height:100%; background:var(--orange); width:100%; }
+  table.ml { border-collapse:separate; border-spacing:8px; margin:0 auto; }
+  table.ml th { font-size:15px; padding:4px 6px; }
+  table.ml td.zelle { width:130px; height:62px; background:var(--blau); border-radius:6px; text-align:center; vertical-align:middle; color:#fff; font-size:26px; user-select:none; cursor:pointer; }
+  table.ml td.zelle.offen { background:#fff; color:#111; border:2px solid var(--blau); }
+  table.ml td.zelle.aus { background:#e3c6d2; cursor:not-allowed; }
+  table.ml td.zelle span { font-size:14px; font-weight:normal; color:#666; }
+  table.ml td.name { padding-right:10px; font-size:16px; }
+  td.wahl button { padding:8px 14px; font-size:14px; }
+  .hinweis { text-align:center; color:var(--orange); min-height:24px; margin-top:12px; }
+  .mitte { text-align:center; }
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+
+<script>
+/* =====================================================================
+   Dating-Mouselab nach Payne, Bettman & Johnson (1988)  |  Online-Version
+   Ablauf: Gerätecheck -> Einverständnis -> 200 Punkte -> Instruktion
+           -> 2 Übungswahlen -> 12 Wahlen (Streuung hoch/niedrig x Zeitdruck ja/nein x 3)
+           -> Nachbefragung -> Daten senden (DataPipe -> Google Drive)
+   ===================================================================== */
+
+/* ---------- EINSTELLUNGEN (hier anpassen) ---------- */
+const DATAPIPE_ID = "DJu5l3fh3Yp5";       // Experiment-ID von pipe.jspsych.org; leer = Testmodus, es wird nichts gesendet
+const ZEITLIMIT   = 20;       // Sekunden bei Wahlen mit Zeitlimit
+
+const MERKMALE = ["Humor","Zuverlässigkeit","Zukunftspläne","Aussehen/ Attraktivität",
+                  "Reiselust","Entfernung (Wohnort)","Musikgeschmack","Romantik"];
+const PUNKTE = 200;   // Punkte, die insgesamt verteilt werden
+const PROFILE = ["A","B","C","D"];
+const AUTO = ["Preis","Verbrauch","Kofferraum","Sicherheit"];   // neutrales Thema nur für die Übungen
+
+let S = {            // gesamter Zustand
+  code:"", zeitlimit:ZEITLIMIT, start:null,
+  punkte:{}, rang:[], setHoch:[], setNiedrig:[],
+  durchgaenge:[], index:0, events:[], zusammenfassung:[], nachbefragung:{}
+};
+
+/* ---------- feste Profil-Werte (für alle Personen gleich) ----------
+   Spalten = Plätze im Set (Spalte 0 = wichtigstes Merkmal des Sets).
+   Erzeugt mit festem Zufallsstartwert: keine dominierten Profile,
+   und das beste Profil im wichtigsten Merkmal ist nicht das mit der höchsten Summe
+   (so wählen LEX und EQW verschieden).                                    */
+function zufall(seed){ return function(){ seed=(seed*1664525+1013904223)%4294967296; return seed/4294967296; }; }
+function baueMatrizen(anzahl){
+  const r=zufall(20261217), out=[];
+  while(out.length<anzahl){
+    const m=PROFILE.map(()=>[0,1,2,3].map(()=>1+Math.floor(r()*9)));
+    // keine Dominanz
+    let dom=false;
+    for(let a=0;a<4;a++)for(let b=0;b<4;b++) if(a!==b && m[a].every((v,j)=>v<=m[b][j])) dom=true;
+    if(dom) continue;
+    // eindeutiger Bester in Spalte 0, eindeutige höchste Summe, und beide verschieden
+    const c0=m.map(z=>z[0]), max0=Math.max(...c0);
+    const sum=m.map(z=>z.reduce((x,y)=>x+y,0)), maxS=Math.max(...sum);
+    if(c0.filter(v=>v===max0).length!==1 || sum.filter(v=>v===maxS).length!==1) continue;
+    if(c0.indexOf(max0)===sum.indexOf(maxS)) continue;
+    out.push(m);
+  }
+  return out;
+}
+const MATRIZEN = baueMatrizen(14);
+
+function mischen(a){ a=a.slice(); for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];} return a; }
+const $ = s => document.querySelector(s);
+const app = $("#app");
+const jetzt = () => performance.now();
+
+/* ---------- 1. Gerätecheck + automatischer Code ---------- */
+function neuerCode(){   // zufällig, ohne verwechselbare Zeichen (0/O, 1/I)
+  const z="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  return "ON_"+[...crypto.getRandomValues(new Uint8Array(6))].map(n=>z[n%z.length]).join("");
+}
+/* Nur Laptop/Computer. iPads geben sich als Mac aus, haben aber einen Touchscreen (Macs nicht). */
+function geraetOk(){
+  const ua=navigator.userAgent, tablet=/iPad|iPhone|Android|Mobile/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints>1);
+  return !tablet && matchMedia("(hover:hover) and (pointer:fine)").matches && screen.width>=900;
+}
+function beginne(){
+  if(!geraetOk()){
+    app.innerHTML=`<h1>Bitte öffne die Studie am Laptop oder Computer</h1>
+      <p>Du brauchst dafür eine Maus oder ein Trackpad. Am Handy oder Tablet funktioniert sie leider nicht.</p>
+      <p>Schick dir den Link am besten selbst und öffne ihn am Laptop.</p>`;
+    return;
+  }
+  S.code=neuerCode(); zeigeEinverstaendnis();
+}
+/* Warnung, falls jemand das Fenster mitten in der Studie schließt */
+let laeuft=false;
+addEventListener("beforeunload",e=>{ if(laeuft){ e.preventDefault(); e.returnValue=""; } });
+
+/* ---------- 2. Einverständnis ---------- */
+function zeigeEinverstaendnis(){
+  app.innerHTML = `
+  ${DATAPIPE_ID ? "" : `<div class="vl">Testmodus: Die Daten werden nicht gesendet.</div>`}
+  <h1>Willkommen!</h1>
+  <p>Danke, dass du mitmachst.</p>
+  <p style="margin-bottom:24px;color:#c2185b">In dieser kleinen Studie geht es darum, wie Menschen Informationen anschauen, wenn sie sich entscheiden.</p>
+  <p>Dafür stellst du dir vor, du bist Single und suchst auf einer Dating-App jemanden für eine langfristige Partnerschaft.</p>
+  <ul>
+    <li>Die Profile sind ausgedacht und keine echten Menschen</li>
+    <li>Es gibt keine richtigen oder falschen Antworten</li>
+    <li>Gespeichert werden deine Antworten, deine Klicks auf die Felder und die Zeiten. Dazu kommt nur ein zufälliger Code, nicht dein Name</li>
+    <li>Deine Daten werden nicht weitergegeben und nur im Rahmen eines Seminars im Psychologiestudium verwendet</li>
+    <li>Es dauert etwa 20 Minuten. Du kannst jederzeit ohne Begründung aufhören, indem du das Fenster schließt. Dann wird nichts gesendet</li>
+    <li>Mach die Studie bitte allein, in Ruhe und in einem Stück. Lade die Seite nicht neu, sonst fängst du von vorne an</li>
+    <li>Bei Fragen melde dich bei der Person, die dir den Link geschickt hat</li>
+  </ul>
+  <p><label><input type="checkbox" id="ok"> Ich habe das gelesen, bin mindestens 18 Jahre alt und mache freiwillig mit.</label></p>
+  <button id="weiter" disabled>Weiter</button>`;
+  $("#ok").onchange=e=>$("#weiter").disabled=!e.target.checked;
+  $("#weiter").onclick=()=>{ S.start=new Date().toISOString(); laeuft=true; zeigePunkte(); };
+}
+
+/* ---------- 3. Wichtigkeiten: 200 Punkte ---------- */
+function zeigePunkte(){
+  const reihen = mischen(MERKMALE).map(m=>`<tr><td>${m}</td><td><input type="range" min="0" max="${PUNKTE}" step="5" value="0" data-m="${m}"></td><td class="wert" data-w="${m}">0</td></tr>`).join("");
+  app.innerHTML = `
+  <h2>Was ist dir wichtig?</h2>
+  <p>Stell dir vor, du bist Single und suchst auf einer Dating-App jemanden für eine langfristige Partnerschaft.<br>
+  <b>Wie wichtig ist es dir, dass jemand bei dieser Eigenschaft einen hohen Match-Wert hat (9 statt 1)?</b></p>
+  <p><b>Verteile insgesamt ${PUNKTE} Punkte</b>, indem du die Regler nach rechts schiebst.<br>
+  Je mehr Punkte, desto wichtiger ist dir die Eigenschaft. Du kannst einer Eigenschaft auch 0 Punkte geben. Wenn alle Punkte verteilt sind, gehen die Regler nicht weiter. Dann musst du woanders Punkte wegnehmen.</p>
+  <table class="punkte">${reihen}</table>
+  <div class="rest nein" id="rest">Noch ${PUNKTE} Punkte zu verteilen</div>
+  <button id="weiter" disabled>Weiter</button>`;
+  const inputs=[...document.querySelectorAll("input[data-m]")];
+  const pruefe=(e)=>{
+    if(e && e.target){ // Regler darf nicht über die noch freien Punkte hinaus
+      const andere=inputs.filter(i=>i!==e.target).reduce((s,i)=>s+(+i.value),0);
+      if(+e.target.value>PUNKTE-andere) e.target.value=PUNKTE-andere;
+      document.querySelector(`[data-w="${e.target.dataset.m}"]`).textContent=e.target.value;
+    }
+    const summe=inputs.reduce((s,i)=>s+Math.max(0,Math.round(+i.value||0)),0), rest=PUNKTE-summe;
+    const el=$("#rest");
+    if(rest===0){ el.textContent=`Genau ${PUNKTE} Punkte verteilt ✓`; el.className="rest ok"; }
+    else if(rest>0){ el.textContent=`Noch ${rest} Punkte zu verteilen`; el.className="rest nein"; }
+    else { el.textContent=`${-rest} Punkte zu viel`; el.className="rest nein"; }
+    $("#weiter").disabled = rest!==0;
+  };
+  inputs.forEach(i=>i.oninput=pruefe);
+  $("#weiter").onclick=()=>{
+    inputs.forEach(i=>S.punkte[i.dataset.m]=Math.max(0,Math.round(+i.value||0)));
+    // Rangfolge (bei Gleichstand zufällig)
+    S.rang = mischen(MERKMALE).sort((a,b)=>S.punkte[b]-S.punkte[a]);
+    S.setHoch    = [S.rang[0], S.rang[5], S.rang[6], S.rang[7]];   // Platz 1 + Plätze 6 bis 8
+    S.setNiedrig = [S.rang[1], S.rang[2], S.rang[3], S.rang[4]];   // Plätze 2 bis 5
+    planeDurchgaenge();
+    zeigeInstruktion();
+  };
+}
+
+/* ---------- Versuchsplan: 2 Übungen + 2x2x3 ---------- */
+function planeDurchgaenge(){
+  let m=0, plan=[];
+  plan.push({uebung:true, streuung:"niedrig", zeitdruck:false, matrix:MATRIZEN[m++]});
+  plan.push({uebung:true, streuung:"hoch",    zeitdruck:true,  matrix:MATRIZEN[m++]});
+  let haupt=[];
+  for(const st of ["hoch","niedrig"]) for(const zd of [false,true]) for(let w=0;w<3;w++)
+    haupt.push({uebung:false, streuung:st, zeitdruck:zd, matrix:MATRIZEN[m++]});
+  S.durchgaenge = plan.concat(mischen(haupt)).map((d,i)=>{
+    const set = d.uebung ? AUTO : (d.streuung==="hoch" ? S.setHoch : S.setNiedrig);
+    return {...d, nr:i+1, set, spalten: mischen([0,1,2,3])};  // Spaltenreihenfolge zufällig
+  });
+  S.index=0;
+}
+
+/* ---------- 4. Instruktion ---------- */
+function zeigeInstruktion(){
+  app.innerHTML = `
+  <h2>So funktioniert es</h2>
+  <div class="anleitung">
+  <p>Du suchst weiterhin jemanden für eine langfristige Partnerschaft.<br>
+  Bei jeder Wahl siehst du vier Profile (A bis D) mit jeweils vier Eigenschaften.</p>
+
+  <h3>Die Match-Werte</h3>
+  <p>Stell dir vor, die App kennt deine Wünsche. Für jede Eigenschaft zeigt sie dir einen Match-Wert von 1 bis 9:</p>
+  <p class="skala">1 = passt gar nicht &nbsp;·&nbsp; 9 = passt perfekt</p>
+  <p>Eine 9 bei „Entfernung“ heißt also: Die Entfernung ist genau so, wie du es dir wünschst.</p>
+  <p>Die App sagt dir nur, wie gut etwas passt. Wie wichtig dir die Eigenschaften sind, entscheidest du selbst.
+  Einen Gesamt-Match für das ganze Profil gibt es nicht.</p>
+
+  <h3>Felder aufdecken und wählen</h3>
+  <ul>
+    <li>Die Werte sind zugedeckt. Klicke auf ein Feld, um den Wert zu sehen</li>
+    <li>Wenn du mit der Maus wegfährst, wird das Feld wieder zugedeckt</li>
+    <li>Du kannst so viele Felder anschauen, wie du willst</li>
+    <li>Wähle dann das Profil, das dir am besten gefällt</li>
+  </ul>
+
+  <h3>Wahlen mit Zeitlimit</h3>
+  <p>Bei manchen Wahlen läuft oben ein Zeitbalken ab. Wenn er leer ist, kannst du keine Felder mehr anklicken.
+  Dein Profil kannst du danach trotzdem noch auswählen.</p>
+  <p>Bei den anderen Wahlen hast du so viel Zeit, wie du möchtest.</p>
+
+  <h3>Ablauf</h3>
+  <p>Zuerst kommen 2 Übungen zum Autokauf, damit du das System kennenlernst. Danach kommen die 12 Wahlen mit Dating-Profilen.</p>
+  </div>
+  <button id="weiter">Zur ersten Übung</button>`;
+  $("#weiter").onclick=zeigeVorDurchgang;
+}
+
+/* ---------- 5. Durchgänge ---------- */
+function zeigeVorDurchgang(){
+  const d=S.durchgaenge[S.index];
+  const titel = d.uebung ? `Übung ${d.nr} von 2` : `Wahl ${d.nr-2} von 12`;
+  app.innerHTML = `<div class="mitte">
+    <h2>${titel}</h2>
+    ${d.uebung
+      ? `<div style="background:#fff0f5;border:2px solid #e75480;border-radius:8px;padding:14px 18px;margin:10px auto;max-width:560px">
+           <p style="font-size:22px;margin:0 0 6px;color:#ad1457">Das ist nur eine Übung</p>
+           <p style="font-size:18px;margin:0">Du suchst ein Auto, das gut zu dir passt. So lernst du, wie das System funktioniert.<br>
+           Die richtigen Aufgaben sind danach wieder zum Dating.</p></div>`
+      : (d.nr===3
+          ? `<div style="background:#fce4ec;border:2px solid #c2185b;border-radius:8px;padding:14px 18px;margin:10px auto;max-width:560px">
+               <p style="font-size:22px;margin:0 0 6px;color:#c2185b">Jetzt geht es richtig los</p>
+               <p style="font-size:18px;margin:0">Ab jetzt siehst du Dating-Profile. Du suchst jemanden für eine langfristige Partnerschaft.</p></div>`
+          : `<p class="klein">Du suchst jemanden für eine langfristige Partnerschaft.</p>`)}
+    <p style="font-size:20px">${d.zeitdruck ? `⏱ Diesmal <b>mit</b> Zeitlimit: <b>${S.zeitlimit} Sekunden</b>` : "Diesmal <b>ohne</b> Zeitlimit"}</p>
+    ${d.zeitdruck ? `<p>Wenn die Zeit um ist, kannst du keine Felder mehr anklicken.<br>${d.uebung ? "Das Auto" : "Das Profil"} kannst du dann trotzdem noch auswählen.</p>` : ""}
+    <p class="klein">Klicke unten auf „Start“. Danach erscheinen ${d.uebung ? "die Autos" : "die Profile"} oben.</p></div>
+    <button id="los" style="position:fixed; left:50%; bottom:30px; transform:translateX(-50%);">Start</button>`;
+  $("#los").onclick=zeigeMouselab;
+}
+
+function zeigeMouselab(){
+  const d=S.durchgaenge[S.index];
+  const kopf = d.spalten.map(s=>`<th>${d.set[s]}</th>`).join("");
+  const zeilen = PROFILE.map((p,a)=>`<tr><td class="name">${d.uebung?"Auto":"Profil"} ${p}</td>`+
+      d.spalten.map(s=>`<td class="zelle" data-a="${a}" data-s="${s}"></td>`).join("")+
+      `<td class="wahl"><button data-wahl="${a}">${p} wählen</button></td></tr>`).join("");
+  app.innerHTML = `
+    ${d.zeitdruck ? `<div class="uhr"><div id="balken"></div></div>` : `<div style="height:42px"></div>`}
+    <table class="ml"><tr><th></th>${kopf}<th></th></tr>${zeilen}</table>
+    <p class="klein mitte" style="margin-top:6px">Match-Wert: 1 = passt gar nicht &nbsp;·&nbsp; 9 = passt perfekt</p>
+    <div class="hinweis" id="hinweis"></div>`;
+  const t0=jetzt(); let gesperrt=false, offen=null, timer=null, raf=null; d.verlassen=0;
+  // Felder öffnen sich per Klick und schließen, sobald die Maus das Feld verlässt
+  const schliesse=()=>{
+    if(!offen) return;
+    const ev=offen; ev.zu=jetzt()-t0; ev.dauer=ev.zu-ev.auf; S.events.push(ev);
+    ev.el.classList.remove("offen"); ev.el.innerHTML=""; delete ev.el; offen=null;
+  };
+  document.querySelectorAll("td.zelle").forEach(el=>{
+    el.onclick=()=>{
+      if(gesperrt || (offen && offen.el===el)) return;
+      schliesse();
+      const a=+el.dataset.a, s=+el.dataset.s, wert=d.matrix[a][s];
+      el.classList.add("offen"); el.innerHTML=`${wert}<span> von 9</span><br><span style="font-size:11px">Match</span>`;
+      offen={code:S.code, durchgang:d.nr, uebung:d.uebung, streuung:d.streuung, zeitdruck:d.zeitdruck,
+             profil:PROFILE[a], merkmal:d.set[s], platz_im_set:s+1, spalte:d.spalten.indexOf(s)+1, gewicht:gewichte(d)[s],
+             wert, auf:jetzt()-t0, el};
+    };
+    el.onmouseleave=schliesse;
+  });
+  // Online: zählen, wie oft jemand während der Wahl das Fenster oder den Tab wechselt
+  window.onblur=()=>{ d.verlassen++; schliesse(); };
+
+  if(d.zeitdruck){
+    const ms=S.zeitlimit*1000, balken=$("#balken");
+    const tick=()=>{ const rest=Math.max(0,1-(jetzt()-t0)/ms); balken.style.width=(rest*100)+"%"; if(rest>0 && !gesperrt) raf=requestAnimationFrame(tick); };
+    tick();
+    timer=setTimeout(()=>{ gesperrt=true; schliesse();
+      document.querySelectorAll("td.zelle").forEach(e=>e.classList.add("aus"));
+      $("#hinweis").textContent=`Die Zeit ist um. Du kannst keine Felder mehr anklicken, aber noch ${d.uebung?"ein Auto":"ein Profil"} wählen.`; }, ms);
+  }
+  document.querySelectorAll("button[data-wahl]").forEach(b=>b.onclick=()=>{
+    schliesse(); clearTimeout(timer); cancelAnimationFrame(raf); window.onblur=null;
+    werteAus(d, +b.dataset.wahl, jetzt()-t0, gesperrt);
+    S.index++;
+    if(S.index<S.durchgaenge.length) zeigeVorDurchgang(); else zeigeNachbefragung();
+  });
+}
+
+/* Gewichte = Punkte im Set, auf Summe 1 gebracht (wie Wahrscheinlichkeiten bei Payne) */
+function gewichte(d){
+  if(d.uebung) return [.25,.25,.25,.25];   // Übung (Autos): keine persönlichen Gewichte, wird nicht ausgewertet
+  const p=d.set.map(m=>S.punkte[m]), sum=p.reduce((x,y)=>x+y,0);
+  return sum>0 ? p.map(v=>v/sum) : p.map(()=>.25);
+}
+
+/* ---------- Prozessmaße nach Payne et al. (1988) ---------- */
+function varianz(arr){ const m=arr.reduce((x,y)=>x+y,0)/arr.length; return arr.reduce((s,v)=>s+(v-m)**2,0)/arr.length; }
+const MIN_MS = 200;   // kürzere Aufdeckungen = nur drübergefahren, zählen nicht für die Prozessmaße
+const komma = (x,n) => (isNaN(x) ? "" : x.toFixed(n).replace(".", ","));   // deutsches Excel: Komma statt Punkt
+const jn = b => (b ? "ja" : "nein");
+function werteAus(d, wahl, zeit, abgelaufen){
+  const alle=S.events.filter(e=>e.durchgang===d.nr);
+  const ev=alle.filter(e=>e.dauer>=MIN_MS);           // nur echte Aufdeckungen
+  const w=gewichte(d);
+  const gesamt=ev.reduce((s,e)=>s+e.dauer,0);
+  const ACQ=ev.length;
+  const TPERACQ= ACQ ? gesamt/ACQ : NaN;
+  const wichtig=d.set[0];                              // Platz 1 im Set = höchstes Gewicht
+  const PTMI = gesamt ? ev.filter(e=>e.merkmal===wichtig).reduce((s,e)=>s+e.dauer,0)/gesamt : NaN;
+  const anteilAlt = PROFILE.map(p=> gesamt ? ev.filter(e=>e.profil===p).reduce((s,e)=>s+e.dauer,0)/gesamt : 0);
+  const anteilAtt = d.set.map(m=> gesamt ? ev.filter(e=>e.merkmal===m).reduce((s,e)=>s+e.dauer,0)/gesamt : 0);
+  // PATTERN: (Typ 1 - Typ 2) / (Typ 1 + Typ 2); Typ 1 = gleiches Profil, anderes Merkmal; Typ 2 = gleiches Merkmal, anderes Profil
+  let t1=0,t2=0;
+  for(let i=1;i<ev.length;i++){
+    const a=ev[i-1], b=ev[i];
+    if(a.profil===b.profil && a.merkmal!==b.merkmal) t1++;
+    else if(a.merkmal===b.merkmal && a.profil!==b.profil) t2++;
+  }
+  const PATTERN = (t1+t2) ? (t1-t2)/(t1+t2) : NaN;
+  // Genauigkeit relativ zu WADD (Payne S. 538)
+  const wadd=d.matrix.map(z=>z.reduce((s,v,j)=>s+v*w[j],0));
+  const zufall=wadd.reduce((x,y)=>x+y,0)/4, best=Math.max(...wadd);
+  const GENAU = best>zufall ? (wadd[wahl]-zufall)/(best-zufall) : NaN;
+  const lexWahl = d.matrix.map(z=>z[0]).indexOf(Math.max(...d.matrix.map(z=>z[0])));
+  const summen = d.matrix.map(z=>z.reduce((x,y)=>x+y,0));
+  const eqwWahl = summen.indexOf(Math.max(...summen));
+  const waddWahl = wadd.indexOf(best);
+  S.zusammenfassung.push({
+    "Code":S.code, "Wahl Nr.":d.nr, "Übung":jn(d.uebung), "Streuung":d.streuung, "Zeitdruck":jn(d.zeitdruck),
+    "Zeitlimit in Sekunden": d.zeitdruck?S.zeitlimit:"", "Zeit abgelaufen":jn(abgelaufen),
+    "Merkmale im Set (Platz 1 bis 4)":d.set.join(" | "), "Gewichte":w.map(v=>komma(v,3)).join(" | "),
+    "Spitzengewicht im Set":komma(Math.max(...w),3),
+    "Spaltenreihenfolge am Bildschirm (links nach rechts)":d.spalten.map(s=>d.set[s]).join(" | "),
+    "Match-Werte aller Profile (Reihenfolge wie Merkmale im Set)":PROFILE.map((p,a)=>p+": "+d.matrix[a].join("/")).join(" | "),
+    "angeklickte Wahl":PROFILE[wahl], "Wahl wie LEX":jn(wahl===lexWahl), "Wahl wie WADD":jn(wahl===waddWahl), "Wahl wie EQW":jn(wahl===eqwWahl),
+    "gesamte Entscheidungszeit in Sekunden":komma(zeit/1000,2),
+    "ACQ":ACQ, ["Mini-Aufdeckungen (unter "+MIN_MS+" ms, nicht gezählt)"]:alle.length-ev.length,
+    "TPERACQ in ms":isNaN(TPERACQ)?"":TPERACQ.toFixed(0), "PTMI in Prozent":komma(PTMI*100,1),
+    "VAR_ALTER":komma(varianz(anteilAlt),4), "VAR_ATTRIB":komma(varianz(anteilAtt),4),
+    "PATTERN":komma(PATTERN,3), "relative Genauigkeit":komma(GENAU,3), "Fenster verlassen (Anzahl)":d.verlassen
+  });
+}
+
+/* ---------- 6. Nachbefragung ---------- */
+function zeigeNachbefragung(){
+  app.innerHTML = `
+  <h2>Fast geschafft!</h2>
+  <p class="klein">Bitte schreib keine Namen in die Textfelder.</p>
+  <p>Wie bist du beim Auswählen vorgegangen?</p><textarea id="f1"></textarea>
+  <p>Hast du dich anders verhalten, wenn es ein Zeitlimit gab? Wenn ja, wie?</p><textarea id="f2"></textarea>
+  <p>Wie sehr hast du dich bei den Wahlen mit Zeitlimit unter Zeitdruck gefühlt?</p>
+  <p>gar nicht ${[1,2,3,4,5].map(n=>`<label style="margin:0 8px"><input type="radio" name="druck" value="${n}"> ${n}</label>`).join("")} sehr stark</p>
+  <p>Wie gut konntest du dir vorstellen, jemanden für eine langfristige Partnerschaft zu suchen?</p>
+  <p>gar nicht ${[1,2,3,4,5].map(n=>`<label style="margin:0 8px"><input type="radio" name="vorst" value="${n}"> ${n}</label>`).join("")} sehr gut</p>
+  <p><button id="weiter">Abschließen</button></p>`;
+  $("#weiter").onclick=()=>{ const v=document.querySelector('input[name="vorst"]:checked'), dr=document.querySelector('input[name="druck"]:checked');
+    S.nachbefragung={vorgehen:$("#f1").value, uhr:$("#f2").value, vorstellung:v?v.value:"", druck:dr?dr.value:""}; zeigeEnde(); };
+}
+
+/* ---------- 7. Ende + Daten ---------- */
+/* Startzeit in Berliner Zeit, Format TT.MM.JJJJ, HH:MM:SS */
+function zeitBerlin(iso){
+  return new Date(iso).toLocaleString("de-DE",{timeZone:"Europe/Berlin",day:"2-digit",month:"2-digit",year:"numeric",
+    hour:"2-digit",minute:"2-digit",second:"2-digit"});
+}
+function csv(zeilen){
+  if(!zeilen.length) return "";
+  const k=Object.keys(zeilen[0]).filter(x=>x!=="el");
+  const esc=v=>{ v=(v===undefined||v===null)?"":String(v); return /[;"\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v; };
+  return "\ufeff"+k.join(";")+"\n"+zeilen.map(z=>k.map(x=>esc(z[x])).join(";")).join("\n");
+}
+/* Senden an DataPipe. Jeder 2xx-Status zählt als gespeichert (202 = in der Warteschlange).
+   FILE_EXISTS nach einem früheren Versuch heißt: Die Datei war doch schon angekommen. */
+const gesendet=new Set(), versucht=new Set();
+async function sende(name, text){
+  if(gesendet.has(name)) return true;
+  const nochmal=versucht.has(name); versucht.add(name);
+  try{
+    const a=await fetch("https://pipe.jspsych.org/api/data/",{method:"POST",
+      headers:{"Content-Type":"application/json"}, body:JSON.stringify({experimentID:DATAPIPE_ID, filename:name, data:text})});
+    let fehler=""; if(!a.ok){ try{ fehler=(await a.json()).error; }catch(e){} }
+    if(a.ok || (nochmal && fehler==="FILE_EXISTS")){ gesendet.add(name); return true; }
+    console.error("DataPipe:", a.status, fehler);
+  }catch(e){ console.error("DataPipe nicht erreichbar:", e); }
+  return false;
+}
+function download(name, text, typ){
+  const a=document.createElement("a"); a.href=URL.createObjectURL(new Blob([text],{type:typ})); a.download=name; a.click();
+}
+function zeigeEnde(){
+  app.innerHTML = `
+  <h1>Vielen Dank!</h1>
+  <p>Worum es ging: Wir wollten sehen, wie Menschen Informationen anschauen, bevor sie wählen.
+  Die Forscher Payne, Bettman und Johnson (1988) haben gezeigt: Wenn eine Eigenschaft viel wichtiger ist als die anderen
+  oder die Zeit knapp ist, nehmen Menschen oft eine Abkürzung und schauen vor allem auf diese eine Eigenschaft.
+  Sonst gehen sie gründlicher vor und schauen sich mehr an. Wir prüfen, ob das auch bei Dating-Entscheidungen so ist.</p>
+  <p>Dein Code: ${S.code}<br><span class="klein">Wenn du möchtest, dass wir deine Daten wieder löschen, nenn uns diesen Code. Schreib ihn dir dafür auf.</span></p>
+  <div class="vl"><span id="status"></span><div id="knoepfe" style="display:none;margin-top:12px">
+    <button id="nochmal">Erneut senden</button>
+    <button id="laden" class="sekundaer">Ergebnisse herunterladen</button></div>
+  </div>`;
+  const pre=`${S.code}_`;
+  const dateien=[
+    [pre+"durchgaenge.csv", ()=>csv(S.zusammenfassung)],
+    [pre+"rohdaten.csv", ()=>csv(S.events.map(e=>({
+      "Code":e.code, "Wahl Nr.":e.durchgang, "Übung":jn(e.uebung), "Streuung":e.streuung, "Zeitdruck":jn(e.zeitdruck),
+      "Profil":e.profil, "Merkmal":e.merkmal, "Platz im Set (1 = wichtigstes)":e.platz_im_set,
+      "Spalte am Bildschirm (1 = links)":e.spalte, "Gewicht":komma(e.gewicht,3), "Match-Wert":e.wert,
+      "auf (ms seit Start der Wahl)":e.auf.toFixed(0), "zu (ms seit Start der Wahl)":e.zu.toFixed(0), "dauer (ms)":e.dauer.toFixed(0),
+      ["gezählt (ab "+MIN_MS+" ms)"]:jn(e.dauer>=MIN_MS)})))],
+    [pre+"wichtigkeiten.csv", ()=>csv(S.rang.map((m,i)=>({"Code":S.code, "Start (Berliner Zeit)":zeitBerlin(S.start), "Rang":i+1, "Merkmal":m, "Punkte":S.punkte[m],
+      "im Set":S.setHoch.includes(m)?"hoch":"niedrig",
+      "Nachbefragung: Wie bist du beim Auswählen vorgegangen?": i===0?S.nachbefragung.vorgehen:"",
+      "Nachbefragung: Hast du dich anders verhalten, wenn es ein Zeitlimit gab? Wenn ja, wie?": i===0?S.nachbefragung.uhr:"",
+      "Nachbefragung: Wie sehr hast du dich bei den Wahlen mit Zeitlimit unter Zeitdruck gefühlt? (1 = gar nicht, 5 = sehr stark)": i===0?S.nachbefragung.druck:"",
+      "Nachbefragung: Wie gut konntest du dir vorstellen, jemanden für eine langfristige Partnerschaft zu suchen? (1 = gar nicht, 5 = sehr gut)": i===0?S.nachbefragung.vorstellung:""})))]
+  ];
+  const fertig=dateien.map(([n,f])=>[n,f()]);
+  const status=(text,knoepfe)=>{ $("#status").textContent=text; $("#knoepfe").style.display=knoepfe?"block":"none"; };
+  $("#laden").onclick=()=>{ fertig.forEach(([n,x],k)=>setTimeout(()=>download(n,x,"text/csv"),k*400)); laeuft=false; };
+  const alleSenden=async()=>{
+    status("Deine Antworten werden gesendet. Bitte lass das Fenster noch offen …",false);
+    let ok=true;
+    for(const [n,x] of fertig) ok=(await sende(n,x)) && ok;
+    if(ok){ laeuft=false; status("✓ Deine Antworten sind angekommen. Du kannst das Fenster jetzt schließen.",false); }
+    else status("Das Senden hat nicht geklappt. Prüfe bitte deine Internetverbindung und klicke auf „Erneut senden“. Wenn es weiter nicht geht, lade die Ergebnisse herunter und schick die 3 Dateien der Person, die dir den Link gegeben hat.",true);
+  };
+  $("#nochmal").onclick=alleSenden;
+  if(DATAPIPE_ID) alleSenden();
+  else { laeuft=false; status("Testmodus: Es wurde nichts gesendet. Du kannst die 3 Dateien herunterladen und ansehen.",true); $("#nochmal").style.display="none"; }
+}
+
+beginne();
+</script>
+</body>
+</html>
