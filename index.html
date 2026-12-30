@@ -110,9 +110,12 @@ const app = $("#app");
 const jetzt = () => performance.now();
 
 /* ---------- 1. Gerätecheck + automatischer Code ---------- */
-function neuerCode(){   // zufällig, ohne verwechselbare Zeichen (0/O, 1/I)
+/* Vorläufiger Ersatzcode, z. B. VP_K7MQ. Am Ende wird daraus die nächste freie Nummer (VP01, VP02 …).
+   Mit ?test am Ende des Links heißt er TEST_…, dann wird keine Nummer verbraucht. */
+const TEST = new URLSearchParams(location.search).has("test");
+function neuerCode(){   // ohne verwechselbare Zeichen (0/O, 1/I)
   const z="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  return "ON_"+[...crypto.getRandomValues(new Uint8Array(6))].map(n=>z[n%z.length]).join("");
+  return (TEST?"TEST_":"VP_")+[...crypto.getRandomValues(new Uint8Array(4))].map(n=>z[n%z.length]).join("");
 }
 /* Nur Laptop/Computer. iPads geben sich als Mac aus, haben aber einen Touchscreen (Macs nicht). */
 function geraetOk(){
@@ -401,14 +404,26 @@ function csv(zeilen){
 /* Senden an DataPipe. Jeder 2xx-Status zählt als gespeichert (202 = in der Warteschlange).
    FILE_EXISTS nach einem früheren Versuch heißt: Die Datei war doch schon angekommen. */
 const gesendet=new Set(), versucht=new Set();
+let letzterFehler="";
+/* Fortlaufende Nummer: DataPipe zählt mit („Assign conditions in sequence“, Anzahl 99).
+   Rückgabe: "VP01" usw., oder null, wenn der Zähler ausgeschaltet ist. Ohne Internet: Fehler. */
+async function holeNummer(){
+  const a=await fetch("https://pipe.jspsych.org/api/condition/",{method:"POST",
+    headers:{"Content-Type":"application/json"}, body:JSON.stringify({experimentID:DATAPIPE_ID})});
+  if(a.status>=500) throw new Error("Zähler nicht erreichbar");
+  if(!a.ok) return null;
+  const n=(await a.json()).condition;
+  return Number.isInteger(n) ? "VP"+String(n+1).padStart(2,"0") : null;
+}
 async function sende(name, text){
   if(gesendet.has(name)) return true;
-  const nochmal=versucht.has(name); versucht.add(name);
+  const nochmal=versucht.has(name); versucht.add(name); letzterFehler="";
   try{
     const a=await fetch("https://pipe.jspsych.org/api/data/",{method:"POST",
       headers:{"Content-Type":"application/json"}, body:JSON.stringify({experimentID:DATAPIPE_ID, filename:name, data:text})});
     let fehler=""; if(!a.ok){ try{ fehler=(await a.json()).error; }catch(e){} }
     if(a.ok || (nochmal && fehler==="FILE_EXISTS")){ gesendet.add(name); return true; }
+    letzterFehler=fehler; if(fehler==="FILE_EXISTS") versucht.delete(name);
     console.error("DataPipe:", a.status, fehler);
   }catch(e){ console.error("DataPipe nicht erreichbar:", e); }
   return false;
@@ -423,40 +438,51 @@ function zeigeEnde(){
   Die Forscher Payne, Bettman und Johnson (1988) haben gezeigt: Wenn eine Eigenschaft viel wichtiger ist als die anderen
   oder die Zeit knapp ist, nehmen Menschen oft eine Abkürzung und schauen vor allem auf diese eine Eigenschaft.
   Sonst gehen sie gründlicher vor und schauen sich mehr an. Wir prüfen, ob das auch bei Dating-Entscheidungen so ist.</p>
-  <p>Dein Code: ${S.code}<br><span class="klein">Wenn du möchtest, dass wir deine Daten wieder löschen, nenn uns diesen Code. Schreib ihn dir dafür auf.</span></p>
+  <p>Dein Code: <span id="code">wird erstellt …</span><br><span class="klein">Wenn du möchtest, dass wir deine Daten wieder löschen, nenn uns diesen Code. Schreib ihn dir dafür auf.</span></p>
   <div class="vl"><span id="status"></span><div id="knoepfe" style="display:none;margin-top:12px">
     <button id="nochmal">Erneut senden</button>
     <button id="laden" class="sekundaer">Ergebnisse herunterladen</button></div>
   </div>`;
-  const pre=`${S.code}_`;
-  const dateien=[
-    [pre+"durchgaenge.csv", ()=>csv(S.zusammenfassung)],
-    [pre+"rohdaten.csv", ()=>csv(S.events.map(e=>({
+  // Dateien liegen in Google Drive in einem Ordner pro Person: VP01/VP01_durchgaenge.csv
+  const setzeCode=c=>{ S.code=c; S.events.forEach(e=>e.code=c); S.zusammenfassung.forEach(z=>z["Code"]=c); };
+  const dateien=()=>[
+    ["durchgaenge.csv", csv(S.zusammenfassung)],
+    ["rohdaten.csv", csv(S.events.map(e=>({
       "Code":e.code, "Wahl Nr.":e.durchgang, "Übung":jn(e.uebung), "Streuung":e.streuung, "Zeitdruck":jn(e.zeitdruck),
       "Profil":e.profil, "Merkmal":e.merkmal, "Platz im Set (1 = wichtigstes)":e.platz_im_set,
       "Spalte am Bildschirm (1 = links)":e.spalte, "Gewicht":komma(e.gewicht,3), "Match-Wert":e.wert,
       "auf (ms seit Start der Wahl)":e.auf.toFixed(0), "zu (ms seit Start der Wahl)":e.zu.toFixed(0), "dauer (ms)":e.dauer.toFixed(0),
       ["gezählt (ab "+MIN_MS+" ms)"]:jn(e.dauer>=MIN_MS)})))],
-    [pre+"wichtigkeiten.csv", ()=>csv(S.rang.map((m,i)=>({"Code":S.code, "Start (Berliner Zeit)":zeitBerlin(S.start), "Rang":i+1, "Merkmal":m, "Punkte":S.punkte[m],
+    ["wichtigkeiten.csv", csv(S.rang.map((m,i)=>({"Code":S.code, "Start (Berliner Zeit)":zeitBerlin(S.start), "Rang":i+1, "Merkmal":m, "Punkte":S.punkte[m],
       "im Set":S.setHoch.includes(m)?"hoch":"niedrig",
       "Nachbefragung: Wie bist du beim Auswählen vorgegangen?": i===0?S.nachbefragung.vorgehen:"",
       "Nachbefragung: Hast du dich anders verhalten, wenn es ein Zeitlimit gab? Wenn ja, wie?": i===0?S.nachbefragung.uhr:"",
       "Nachbefragung: Wie sehr hast du dich bei den Wahlen mit Zeitlimit unter Zeitdruck gefühlt? (1 = gar nicht, 5 = sehr stark)": i===0?S.nachbefragung.druck:"",
       "Nachbefragung: Wie gut konntest du dir vorstellen, jemanden für eine langfristige Partnerschaft zu suchen? (1 = gar nicht, 5 = sehr gut)": i===0?S.nachbefragung.vorstellung:""})))]
-  ];
-  const fertig=dateien.map(([n,f])=>[n,f()]);
+  ].map(([n,x])=>[S.code+"_"+n, x]);
+  const ersatz=S.code; let codeFest=TEST||!DATAPIPE_ID;
   const status=(text,knoepfe)=>{ $("#status").textContent=text; $("#knoepfe").style.display=knoepfe?"block":"none"; };
-  $("#laden").onclick=()=>{ fertig.forEach(([n,x],k)=>setTimeout(()=>download(n,x,"text/csv"),k*400)); laeuft=false; };
+  $("#laden").onclick=()=>{ dateien().forEach(([n,x],k)=>setTimeout(()=>download(n,x,"text/csv"),k*400)); laeuft=false; };
   const alleSenden=async()=>{
     status("Deine Antworten werden gesendet. Bitte lass das Fenster noch offen …",false);
     let ok=true;
-    for(const [n,x] of fertig) ok=(await sende(n,x)) && ok;
+    try{
+      // Nummer holen. Ist sie schon vergeben, die nächste nehmen; nach 5 Versuchen gilt der Ersatzcode.
+      for(let v=0; !codeFest; v++){
+        const nr = v<5 ? await holeNummer() : null;
+        setzeCode(nr||ersatz);
+        const [n,x]=dateien()[0];
+        if(await sende(S.code+"/"+n,x) || !nr || letzterFehler!=="FILE_EXISTS") codeFest=true;
+      }
+      $("#code").textContent=S.code;
+      for(const [n,x] of dateien()) ok=(await sende(S.code+"/"+n,x)) && ok;
+    }catch(e){ console.error(e); ok=false; $("#code").textContent=S.code; }
     if(ok){ laeuft=false; status("✓ Deine Antworten sind angekommen. Du kannst das Fenster jetzt schließen.",false); }
     else status("Das Senden hat nicht geklappt. Prüfe bitte deine Internetverbindung und klicke auf „Erneut senden“. Wenn es weiter nicht geht, lade die Ergebnisse herunter und schick die 3 Dateien der Person, die dir den Link gegeben hat.",true);
   };
   $("#nochmal").onclick=alleSenden;
   if(DATAPIPE_ID) alleSenden();
-  else { laeuft=false; status("Testmodus: Es wurde nichts gesendet. Du kannst die 3 Dateien herunterladen und ansehen.",true); $("#nochmal").style.display="none"; }
+  else { laeuft=false; $("#code").textContent=S.code; status("Testmodus: Es wurde nichts gesendet. Du kannst die 3 Dateien herunterladen und ansehen.",true); $("#nochmal").style.display="none"; }
 }
 
 beginne();
